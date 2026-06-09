@@ -1,22 +1,26 @@
-# Code review — ATM Banking
+# Code review — ATM Banking (iter. 2)
 
 Capstone 1 din `aplicatie-finala/1-atm-banking`. Soluția trăiește acum în
-`Exercitii-Finale-Java/src/ATM_Banking/` (folder paralel față de cel cerut
-în README, dar e ok — vorbim mai jos).
+repo-ul separat `alex-atm-bank/atm-multithreading/src/ATM_Banking/`.
+
+Față de iterația trecută: ai adăugat `Main.java`, ai pornit monitorul ca
+daemon, ai calculat OK / FAIL / total mișcat. Aplicația **se compilează,
+rulează și trece R1–R6 funcțional.**
 
 ---
 
-## Verdict scurt
+## Verificare la rulare
 
-Structura pe clase e bună (`Account`, `Transaction`, `TransactionType`,
-`Statistics`, `TransactionTask`, `MonitorTask`) și ai prins corect ideea
-de Callable pentru tranzacții + Runnable pentru monitor.
+```
+$ javac ATM_Banking/*.java && time java ATM_Banking.Main
+=== Sumar ===
+OK: 7  FAIL: 1  Total moved: 2350
+AC-1001: 1400  AC-1002: 1050  AC-1003: 1300
+real  ~0.5s
+```
 
-Dar **aplicația nu poate fi rulată** așa cum e acum: lipsește `Main.java`,
-deci niciunul din requirements R1–R6 nu poate fi verificat. Asta e
-blocker-ul nr. 1.
-
-În rest sunt câteva probleme reale de concurență și un sumar incomplet.
+Conservare: 3500 (initial) + 550 (depozite OK) − 300 (retrageri OK) = 3750
+= 1400 + 1050 + 1300. ✅
 
 ---
 
@@ -24,72 +28,72 @@ blocker-ul nr. 1.
 
 | R  | Cerință                          | Status | Notă |
 |----|----------------------------------|--------|------|
-| R1 | Procesare paralelă               | ?      | nu poate fi rulat — lipsește Main |
-| R2 | Solduri ≥ 0                      | ✅     | `withdraw` returnează false dacă nu e sold |
-| R3 | Tranzacții FAIL                  | ⚠️     | logica e ok, dar nu apare nicăieri în sumar |
-| R4 | Monitor periodic                 | ⚠️     | `MonitorTask` printează, dar fără `Main` nu pornește |
-| R5 | Monitorul nu blochează închiderea| ❌     | thread-ul nu e marcat daemon și nimeni nu îl `interrupt()` |
-| R6 | Sumar final                      | ❌     | `Statistics` are doar `processed`; lipsesc OK / FAIL / total mișcat |
+| R1 | Procesare paralelă               | ✅     | ~500 ms ≪ 8×150 ms = 1200 ms |
+| R2 | Solduri ≥ 0                      | ✅     | `withdraw` returnează false dacă nu sunt fonduri |
+| R3 | Tranzacții FAIL                  | ✅     | tx #4 → `FAIL: 1`; AC-1002 nu pierde nimic din ea, soldul rămâne disponibil pentru tx ulterioare |
+| R4 | Monitor periodic                 | ⚠️     | funcționează, **dar mesajul nu conține `[monitor]`** cum cere README |
+| R5 | Monitorul nu blochează închiderea| ✅     | `setDaemon(true)` — programul iese în shell |
+| R6 | Sumar final                      | ✅     | OK / FAIL / total / 3 solduri, matematica e ok |
+
+Singurul R care strict pică verificarea literală din README e R4 (din
+cauza textului mesajului).
 
 ---
 
-## Ce e bine
+## Ce e bine (iterația asta)
 
-- `Account.deposit` și `Account.withdraw` sunt `synchronized` — fix pe care
-  trebuia să-l prinzi pentru R2. ✅
-- `TransactionTask` implementează `Callable<Boolean>` și întoarce
-  rezultatul fiecărei tranzacții — exact ce avem nevoie ca să separăm OK
-  de FAIL în sumar.
-- Switch-ul pe `TransactionType` în `call()` e clar.
-- `MonitorTask` iese curat când e `interrupt`-uit (`catch ... return`).
+- `Main.java` are flow corect: conturi → statistics → monitor daemon →
+  executor → submit → colect future-uri → sumar.
+- `monitor.setDaemon(true)` înainte de `start()` — corect, ordinea contează.
+- Calculezi `ok` / `fail` / `totalMoved` într-un singur for peste future-uri.
+  `futures.get(i).get()` e blocking → momentul calculului e deja
+  thread-safe în main thread.
+- `ExecutorService` cu pool fix de 4 e o alegere bună pentru 8 task-uri.
 
 ---
 
-## Probleme
+## Probleme rămase din review-ul anterior
 
-### 1. Lipsește `Main.java` — blocker
-
-Fără `Main`, nu există conturile, lista de tranzacții, pool-ul de
-threaduri, monitorul pornit, sumarul. README-ul cere explicit:
-
-```bash
-cd src/aplicatie-finala/1-atm-banking
-javac *.java
-java Main
-```
-
-**Fix:** adaugă un `Main.java` care:
-1. construiește cele 3 conturi (`AC-1001`/1000, `AC-1002`/500, `AC-1003`/2000),
-2. creează `Statistics`,
-3. pornește `MonitorTask` ca **thread daemon**,
-4. trimite cele 8 tranzacții într-un `ExecutorService` (de ex.
-   `Executors.newFixedThreadPool(4)`),
-5. colectează `Future<Boolean>`-urile, ține minte câte OK / câte FAIL și
-   suma mișcată pe cele OK,
-6. `executor.shutdown()` + așteaptă cu `awaitTermination`,
-7. printează `=== Sumar ===` cu OK, FAIL, total mișcat, soldurile finale.
-
-### 2. `transfer()` nu e atomic — risc de stare inconsistentă văzută de monitor
+### 1. Mesajul monitorului — `[monitor]` lipsește (singurul fix obligatoriu pentru R4)
 
 ```java
-// Account.java
+// MonitorTask.java:21
+System.out.println("monitor");
+```
+
+README zice literal:
+
+> intre prima si ultima linie de "[monitor]"
+
+Fix:
+
+```java
+System.out.println("[monitor] processed=" + statistics.getProcessed()
+        + " AC-1001=" + accounts.get(0).getBalance()
+        + " AC-1002=" + accounts.get(1).getBalance()
+        + " AC-1003=" + accounts.get(2).getBalance());
+```
+
+(Sau orice format care conține `[monitor]` și soldurile.)
+
+### 2. `Account.transfer()` nu e synchronized
+
+```java
+// Account.java:29
 public boolean transfer(Account destination, int amount) {
     if (withdraw(amount)) {           // lock pe `this`
-        destination.deposit(amount);  // lock pe `destination` — gap între cele două
+        destination.deposit(amount);  // alt lock — gap între cele două
         return true;
     }
     return false;
 }
 ```
 
-Între cele două apeluri synchronized, monitorul poate prinde un moment în
-care banii au plecat din `from` dar n-au ajuns încă în `to`. Per total
-R2 ține (fiecare cont individual rămâne ≥ 0), dar contabilitatea
-intermediară pe care o vede monitorul poate părea greșită.
+Între `withdraw` și `deposit` monitorul poate prinde o stare în care banii
+au plecat din sursă dar n-au ajuns la destinație. R2 ține în continuare
+(`from` rămâne ≥ 0), dar instantaneul văzut de monitor poate părea ciudat.
 
-**Fix simplu pentru nivelul lecției** — synchronizează tot transfer-ul pe
-sursă:
-
+**Fix:**
 ```java
 public synchronized boolean transfer(Account destination, int amount) {
     if (withdraw(amount)) {
@@ -100,166 +104,154 @@ public synchronized boolean transfer(Account destination, int amount) {
 }
 ```
 
-(Atenție: `withdraw` se ia lock pe `this`, deja avem lock-ul ca metoda e
-`synchronized`. În Java, lock-ul e reentrant — funcționează.)
+Lock-ul reentrant face ca apelul intern `withdraw` să nu se blocheze pe el
+însuși.
 
 ### 3. `Account.getBalance()` nu e synchronized — vizibilitate
 
 ```java
-public int getBalance() {
-    return balance;
-}
+// Account.java:15
+public int getBalance() { return balance; }
 ```
 
-Monitorul citește `balance` fără sincronizare. Threadul de monitor poate
-vedea o valoare veche (cached pe core-ul lui) pentru că Java nu garantează
-vizibilitate pe `int`-uri scrise în alt thread fără `synchronized` /
-`volatile`.
-
-**Fix:** marchează și getterul `synchronized`:
-
-```java
-public synchronized int getBalance() {
-    return balance;
-}
-```
-
-(Alternativ `volatile int balance`, dar `volatile` vine în lecția 02 — la
-nivelul lecției 01, `synchronized` e răspunsul corect.)
-
-### 4. `Statistics` are doar `processed` — nu poți face R6
-
-Sumarul cere 4 informații: **OK**, **FAIL**, **suma mișcată**, soldurile
-finale. Acum `Statistics` știe doar câte tranzacții s-au atins de cod, nu
-câte au reușit.
-
-**Fix:** extinde `Statistics`:
-
-```java
-public class Statistics {
-    private int processed;
-    private int ok;
-    private int failed;
-    private long totalMoved;
-
-    public synchronized void recordOk(int amount) {
-        processed++;
-        ok++;
-        totalMoved += amount;
-    }
-
-    public synchronized void recordFail() {
-        processed++;
-        failed++;
-    }
-
-    public synchronized int getProcessed() { return processed; }
-    public synchronized int getOk()        { return ok; }
-    public synchronized int getFailed()    { return failed; }
-    public synchronized long getTotalMoved() { return totalMoved; }
-}
-```
-
-Și în `TransactionTask`:
-
-```java
-if (result) {
-    statistics.recordOk(transaction.getAmount());
-} else {
-    statistics.recordFail();
-}
-return result;
-```
-
-### 5. R5 — monitorul ține programul în viață
-
-`MonitorTask.run()` are `while (true)`. Dacă în `Main` îl pornești cu un
-thread normal (non-daemon), JVM-ul nu se închide niciodată, chiar dacă
-toate tranzacțiile s-au terminat.
-
-**Două opțiuni:**
-
-```java
-// opțiunea A — daemon thread (cea mai simplă)
-Thread monitor = new Thread(new MonitorTask(accounts, stats));
-monitor.setDaemon(true);
-monitor.start();
-
-// opțiunea B — interrupt la final
-Thread monitor = new Thread(new MonitorTask(accounts, stats));
-monitor.start();
-// ... după ce executor termină ...
-monitor.interrupt();
-monitor.join();
-```
-
-Pentru lecția 01 alege **A** — exact pentru asta e introdus conceptul de
-daemon.
-
-### 6. Mesajul din monitor — README cere format vizibil
-
-`MonitorTask` printează `monitor` (lowercase, fără paranteze). README
-verifică prezența `[monitor]`:
-
-> intre prima si ultima linie de "[monitor]"
+Threadul monitor poate citi valori vechi din cache, pentru că nu există
+happens-before între scrierile din `deposit/withdraw` și citirea din
+monitor. La nivel funcțional pe x86 ai văzut valori bune, dar JLS nu
+garantează.
 
 **Fix:**
+```java
+public synchronized int getBalance() { return balance; }
+```
+
+(`volatile` ar fi alternativa, dar vine în lecția 02.)
+
+### 4. `Statistics` rămâne cu doar `processed`
+
+Nu e bug — ai mutat `ok`/`fail`/`totalMoved` în Main, ca variabile locale.
+Funcțional ok pentru R6.
+
+Limitarea: monitorul nu poate afișa OK/FAIL **în timp ce rulează**, doar
+numărul de tranzacții procesate. Dacă vrei și asta, mută numărătorii
+înapoi în `Statistics` (vezi schema din review-ul anterior, #4).
+
+**Subtilitate semantică:** în `TransactionTask.java:37`,
+`statistics.incrementProcessed()` se apelează **indiferent dacă OK sau
+FAIL**. Deci `Processed: N` în monitor înseamnă "atinse", nu "reușite".
+Pe rularea curentă vei vedea `Processed: 8` la final, dar dintre cele 8
+una a eșuat. Dacă vrei `Processed` = `OK`, mută `incrementProcessed()`
+doar pe ramurile unde `result == true`.
+
+Opțional, nu blocant.
+
+---
+
+## Observații pe `Main.java`
+
+### 5. `Thread.sleep(150)` după `executor.shutdown()`
 
 ```java
-System.out.println("[monitor] processed=" + statistics.getProcessed()
-        + " AC-1001=" + accounts.get(0).getBalance()
-        + " AC-1002=" + accounts.get(1).getBalance()
-        + " AC-1003=" + accounts.get(2).getBalance());
+// Main.java:96-97
+executor.shutdown();
+Thread.sleep(150);
 ```
 
-### 7. Locație în repo vs. README
+Observație obiectivă: la momentul `shutdown()`, toate `futures.get(i).get()`
+s-au întors deja (sunt blocking) → toate cele 8 task-uri s-au terminat.
+**Sleep-ul nu e necesar pentru corectitudine.** Probabil l-ai pus să prindă
+ultima raportare a monitorului înainte de sumar, dar asta nu e fiabil
+(monitor sleep-uie 100 ms; 150 ms îl prinde uneori, alteori nu).
 
-README din capstone zice:
+Două variante curate:
 
+```java
+// a) elimină sleep-ul (cea mai onestă opțiune)
+executor.shutdown();
+
+// b) așteaptă explicit terminarea, dacă ai paranoia
+executor.shutdown();
+executor.awaitTermination(2, TimeUnit.SECONDS);
 ```
-cd src/aplicatie-finala/1-atm-banking
+
+### 6. `throws Exception` pe `main`
+
+```java
+public static void main(String[] args) throws Exception {
 ```
 
-Tu ai pus codul în `Exercitii-Finale-Java/src/ATM_Banking/`. Două
-alternative:
+Pentru lecția 01 e ok. Pe viitor, `try/catch` pe `InterruptedException`
+și pe `ExecutionException` (de la `future.get()`) e mai expresiv — fiecare
+spune ce poate merge prost.
 
-- **mută** fișierele în `src/aplicatie-finala/1-atm-banking/` (locul cerut
-  în README) și **scoate** `package ATM_Banking;` din fiecare fișier;
-- sau lasă-l unde e, dar atunci comanda de rulare devine
-  `cd Exercitii-Finale-Java/src && javac ATM_Banking/*.java && java ATM_Banking.Main`.
+### 7. Print debug `Numar tranzactii: 8`
 
-Recomand prima — respectă structura cursului.
+```java
+// Main.java:59
+System.out.println("Numar tranzactii: " + transactions.size());
+```
+
+Util pentru tine în timpul dezvoltării, dar README nu îl cere și nici sumarul
+final nu îl referă. Pe livrabilul curat, scoate-l (sau mută-l într-o ramură
+de debug). Minor.
+
+### 8. Comentariile inline în română — păstrează-le sau scoate-le
+
+```java
+Statistics statistics = new Statistics();//tine minte cate tranzactii auu fost procesate
+Thread monitor =new Thread(new MonitorTask(accounts,statistics));//monitoriu
+monitor.setDaemon(true);//secundar deaia e deamon ,cand main stop,stop si el
+```
+
+E ok ca notițe pentru tine, dar pe viitor numele claare de variabilă +
+metode bine numite înlocuiesc majoritatea comentariilor. Și ar trebui
+spațiu după `//`. Strict cosmetic.
 
 ---
 
-## Mici stilistice (nu blochează)
+## Mici stilistice (opțional)
 
-- `package ATM_Banking;` — convenția Java cere litere mici (`atm_banking`
-  sau `atmbanking`). Nu e bug, doar standard.
-- `Account` și `Transaction` n-au `toString()` — un sumar / log devine mai
-  ușor de citit cu el. Opțional.
-- `Thread.sleep(150)` în `TransactionTask.call()` e ok pentru R1 — păstrează-l.
+- `package ATM_Banking` — convenția Java cere lowercase (`atm_banking`).
+- Câmpurile din `Account`, `Transaction`, `MonitorTask`, `TransactionTask`,
+  `Statistics` sunt setate doar în constructor și nu se mai schimbă. Marchează-le
+  `final` (`private final String id;` etc.) — compilator-ul îți garantează că
+  nimeni nu le mai modifică din greșeală.
+- `Account` / `Transaction` n-au `toString()` — un sumar / log se citește
+  mai ușor cu el.
+- Switch-ul din `TransactionTask` poate primi `default -> throw new
+  IllegalStateException(...);` ca să prinzi tipuri noi adăugate uitate.
 
 ---
 
-## TODO pentru ca soluția să fie completă
+## TODO
 
-1. ✏️  Adaugă `Main.java` (vezi schelet la #1).
-2. ✏️  `transfer()` → `synchronized` (#2).
-3. ✏️  `getBalance()` → `synchronized` (#3).
-4. ✏️  Extinde `Statistics` cu `ok` / `failed` / `totalMoved` și folosește
-   în `TransactionTask` (#4).
-5. ✏️  Pornește monitorul ca daemon în `Main` (#5).
-6. ✏️  Schimbă mesajul monitorului ca să conțină `[monitor]` (#6).
-7. ✏️  Decide locația finală (mută în `src/aplicatie-finala/...` sau
-   actualizează comanda) (#7).
+Ordonat după impact:
 
-După toate astea, rulează programul de ~10 ori și verifică:
+1. ✏️ **Mesajul `[monitor]`** în `MonitorTask.run()` (singurul blocker
+   pentru R4 strict).
+2. ✏️ `Account.transfer()` → `synchronized`.
+3. ✏️ `Account.getBalance()` → `synchronized`.
+4. ✏️ Scoate `Thread.sleep(150)` din `Main` (sau înlocuiește cu
+   `awaitTermination`).
+5. ✏️ Scoate print-ul de debug `Numar tranzactii: 8`.
 
-- timpul total < 1200 ms (R1),
-- toate soldurile finale ≥ 0 (R2),
-- în sumar apare `FAIL=1` cu AC-1002 = 500 după tranzacția #4 (R3),
-- apar minim 2 linii `[monitor]` între prima și ultima (R4),
-- programul se întoarce în shell fără să atârne (R5),
-- suma `1000 + 500 + 2000` + DEPOZITE − RETRAGERI = suma soldurilor finale
-  (R6).
+Opțional, dacă vrei să rafinezi:
+
+- Decide semantica `processed`: "atinse" (cum e acum) sau "OK" (mută
+  `incrementProcessed()` doar pe ramura cu `result == true`).
+- Mută `ok`/`fail`/`totalMoved` în `Statistics` ca să le poată vedea și
+  monitorul în timpul rulării.
+- Folosește `try/catch` în loc de `throws Exception`.
+- Marchează câmpurile imutabile cu `final`.
+
+---
+
+## Verificare după fix-uri
+
+Rulează de ~5–10 ori:
+
+- timp total < 1200 ms (R1),
+- toate soldurile ≥ 0 (R2),
+- în sumar `FAIL = 1` și AC-1002 nu pierde cei 1500 din tx #4 (R3),
+- apar minim 2 linii care **conțin** `[monitor]` (R4),
+- shell-ul revine fără să atârne (R5),
+- conservare: `3500 + depozite_OK − retrageri_OK = sumă_solduri_finale` (R6).
